@@ -226,10 +226,10 @@ function withTimeout(promise, ms, fallback) {
 }
 
 // ── Main handler ──────────────────────────────────────────────────────────────
-// Simple in-memory rate limiter — 10 requests per IP per 5 minutes
+// Simple in-memory rate limiter — 30 requests per IP per 5 minutes
 // Note: resets on function cold start; sufficient to deter casual abuse
 const rateLimitMap = new Map();
-const RATE_LIMIT = 10, RATE_WINDOW_MS = 5 * 60 * 1000;
+const RATE_LIMIT = 30, RATE_WINDOW_MS = 5 * 60 * 1000;
 
 function checkRateLimit(ip) {
   const now = Date.now();
@@ -376,7 +376,7 @@ exports.handler = async (event) => {
   const denied = requireAppAccess(event, CORS);
   if (denied) return denied;
 
-  // Rate limiting — 10 requests per IP per 5 minutes
+  // Rate limiting — 30 requests per IP per 5 minutes
   // x-nf-client-connection-ip is set by Netlify itself. X-Forwarded-For is client-supplied and was
   // spoofable (rotating it bypassed the limit), so it is deliberately not used.
   const clientIp = event.headers?.["x-nf-client-connection-ip"] || "unknown";
