@@ -92,6 +92,12 @@ button:disabled{opacity:0.45;cursor:not-allowed;transform:none;}
 .tenant-chip:hover{background:var(--bg-secondary);}
 .tenant-chip.selected{background:var(--bg-info);color:var(--text-info);border-color:rgba(55,138,221,0.4);}
 .tenant-chip.editing{border-color:var(--orange);box-shadow:0 0 0 2px rgba(241,158,30,0.25);}
+.tenant-chip[draggable="true"]{cursor:grab;}
+.tenant-chip.dragging{opacity:0.4;}
+.tenant-chip.drop-before{box-shadow:-3px 0 0 0 var(--orange);}
+.tenant-chip.drop-after{box-shadow:3px 0 0 0 var(--orange);}
+.sort-clients{margin-left:10px;padding:2px 10px;font-size:12px;border:1px solid var(--border-md);border-radius:var(--radius);background:var(--bg);color:var(--text);cursor:pointer;}
+.sort-clients:hover{background:var(--bg-secondary);}
 .tenant-chip .chip-edit,.tenant-chip .chip-del{padding:2px 4px;margin-left:2px;border:none;background:transparent;font-size:13px;line-height:1;opacity:0.55;cursor:pointer;border-radius:3px;}
 .tenant-chip .chip-edit:hover,.tenant-chip .chip-edit:focus-visible{opacity:1;background:var(--bg-tertiary);}
 .tenant-chip .chip-del:hover,.tenant-chip .chip-del:focus-visible{opacity:1;background:var(--bg-danger);}
@@ -322,7 +328,7 @@ button:disabled{opacity:0.45;cursor:not-allowed;transform:none;}
       <div class="card-sub">Select a saved client or add a new one. Saved details, including the client secret, are kept in this browser on this device until you delete them (🗑️). The secret is never stored on Integricity's servers.</div>
       <div id="saved-section" style="display:none;margin-bottom:1.25rem;">
         <label>Saved clients</label>
-        <span class="hint">Click a client to select it and continue, ✏️ to edit its details, or 🗑️ to delete it</span>
+        <span class="hint">Click a client to select it and continue, ✏️ to edit its details, or 🗑️ to delete it. Drag a client to change the order.<button type="button" class="sort-clients" onclick="sortCredsAZ()">Sort A-Z</button></span>
         <div id="saved-btns"></div>
         <div class="divider"><span>or add a new client below</span></div>
       </div>
@@ -550,6 +556,31 @@ function showPage(n) {
   window.scrollTo({top:0,behavior:'smooth'});
 }
 
+var dragName = null;
+function clearDropMarks() {
+  Array.prototype.forEach.call(document.querySelectorAll('#saved-btns .tenant-chip'), function(n) { n.classList.remove('drop-before', 'drop-after'); });
+}
+function saveCredsOrder(list) {
+  // Write only if every entry survived the reorder, so a bug can never lose a saved secret.
+  if (list.length !== creds.length) return;
+  creds = list;
+  localStorage.setItem('msp_creds', JSON.stringify(creds));
+  renderChips();
+}
+function moveCred(fromName, toName, after) {
+  var list = creds.slice();
+  var i = list.findIndex(function(x) { return x.name === fromName; });
+  if (i < 0) return;
+  var item = list.splice(i, 1)[0];
+  var j = list.findIndex(function(x) { return x.name === toName; });
+  if (j < 0) return;
+  list.splice(after ? j + 1 : j, 0, item);
+  saveCredsOrder(list);
+}
+function sortCredsAZ() {
+  saveCredsOrder(creds.slice().sort(function(a, b) { return String(a.name || '').localeCompare(String(b.name || ''), 'en', { sensitivity: 'base', numeric: true }); }));
+}
+
 function renderChips() {
   var sec = document.getElementById('saved-section');
   var btns = document.getElementById('saved-btns');
@@ -577,6 +608,22 @@ function renderChips() {
     el.appendChild(label);
     el.appendChild(pen);
     el.appendChild(bin);
+    // Drag to reorder. Only the order of the saved list changes; every entry is kept as it is.
+    el.draggable = true;
+    el.ondragstart = function(e) { dragName = c.name; el.classList.add('dragging'); try { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', c.name); } catch (x) {} };
+    el.ondragend = function() { dragName = null; clearDropMarks(); el.classList.remove('dragging'); };
+    el.ondragover = function(e) {
+      if (dragName === null || dragName === c.name) return;
+      e.preventDefault();
+      var r = el.getBoundingClientRect(), after = e.clientX > r.left + r.width / 2;
+      clearDropMarks(); el.classList.add(after ? 'drop-after' : 'drop-before');
+    };
+    el.ondrop = function(e) {
+      e.preventDefault();
+      if (dragName === null || dragName === c.name) return;
+      var r = el.getBoundingClientRect();
+      moveCred(dragName, c.name, e.clientX > r.left + r.width / 2);
+    };
     el.onclick = function() { selCred = c.name; document.getElementById('r-client').value = c.name; setDates(); renderChips(); showPage(2); };
     btns.appendChild(el);
   });
