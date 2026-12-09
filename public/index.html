@@ -824,6 +824,17 @@ function buildDiagnosticsHtml(d) {
     }));
   }
 
+  // ---- Users flagged as not signed in for 90+ days: the three raw Graph timestamps behind each one ----
+  var ia = (d.users && d.users.inactiveSignInDiag) || [];
+  if (ia.length) {
+    var ts = function(v) { return v ? E(String(v).replace('T', ' ').slice(0, 16)) + ' UTC' : 'none'; };
+    h += '<div style="' + head + '">Inactive users: raw sign-in timestamps (' + E(ia.length) + ') - not part of the report</div>';
+    h += tbl(['Account', 'Type', 'Last interactive', 'Last non-interactive', 'Last successful', 'Created'], ia.map(function(r) {
+      return [mono(r.upn), E(r.kind), ts(r.interactive), ts(r.nonInteractive), ts(r.successful), r.created ? E(String(r.created).slice(0, 10)) : '-'];
+    }));
+    h += '<div style="' + note + '">The report uses the latest of the three sign-in times. A user who is listed here has no sign-in of any kind in the last 90 days. Accounts created in the last 14 days that never signed in are left out.</div>';
+  }
+
   var lc = d.users && d.users.licenceCycleDiag;
   if (lc && lc.total > 0) h += '<div style="' + note + '">Licence billing term (from each subscription’s current term length): ' + E(lc.monthly) + ' monthly, ' + E(lc.annual) + ' annual / multi-year, ' + E(lc.unconfirmed) + ' shown as Monthly because the term could not be read. Term lengths: ' + E((lc.terms || []).join('; ')) + '.</div>';
 

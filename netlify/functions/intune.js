@@ -521,7 +521,7 @@ exports.handler = async (event) => {
       withTimeout(graphOne(token, "/policies/authenticationMethodsPolicy"), FAST, emptyOne),
       withTimeout(graphAll(token, "/deviceManagement/deviceCompliancePolicies?$top=200"), FAST, emptyAll),
       withTimeout(graphOne(token, "/deviceAppManagement/managedAppPolicies?$top=200", true), FAST, emptyOne),
-      withTimeout(graphAll(token, "/users?$top=500&$select=id,displayName,userPrincipalName,userType,accountEnabled,assignedLicenses,signInActivity,mail", true), SLOW, emptyAll),
+      withTimeout(graphAll(token, "/users?$top=500&$select=id,displayName,userPrincipalName,userType,accountEnabled,assignedLicenses,signInActivity,createdDateTime,mail", true), SLOW, emptyAll),
       withTimeout(graphAll(token, "/roleManagement/directory/roleAssignments?$expand=principal($select=id,displayName,userPrincipalName)&$top=200"), SLOW, emptyAll),
       Promise.resolve(emptyAll), // sign-in query runs separately after Promise.all
       withTimeout(graphReportCSV(token, "/reports/getSharePointSiteUsageDetail(period='D180')"), SLOW, emptyCSV),
@@ -713,20 +713,33 @@ exports.handler = async (event) => {
     const skuIdToPartNum = {};
     for (const s of skusR.results) { if (s.skuId) skuIdToPartNum[s.skuId] = s.skuPartNumber || ""; }
 
-    const notSignedIn90Licensed = [], notSignedIn90Guest = [];
+    const notSignedIn90Licensed = [], notSignedIn90Guest = [], inactiveSignInDiag = [];
+    const NEW_ACCOUNT_DAYS = 14; // an account created in the last 14 days that has never signed in is not stale
     for (const u of allUsers) {
       if (u.accountEnabled === false) continue;
-      const isGuest    = u.userType === "Guest";
-      const lastSignIn = u.signInActivity?.lastSuccessfulSignInDateTime || u.signInActivity?.lastSignInDateTime || null;
-      const daysSince  = lastSignIn ? (now_ms - new Date(lastSignIn).getTime()) / MS_DAY : Infinity;
+      const isGuest = u.userType === "Guest";
+      // Latest of all three timestamps. lastSignInDateTime is interactive only, so a user who stays signed in
+      // (token refresh) can look inactive if only that field is read.
+      const sia = u.signInActivity || {};
+      const stamps = [sia.lastSignInDateTime, sia.lastNonInteractiveSignInDateTime, sia.lastSuccessfulSignInDateTime]
+        .map(t => (t ? new Date(t).getTime() : NaN)).filter(Number.isFinite);
+      const lastMs     = stamps.length ? Math.max(...stamps) : null;
+      const lastSignIn = lastMs === null ? null : new Date(lastMs).toISOString();
+      const daysSince  = lastMs === null ? Infinity : (now_ms - lastMs) / MS_DAY;
       if (daysSince <= 90) continue; // catches both active users and never-signed-in (Infinity > 90)
+      const createdMs = u.createdDateTime ? new Date(u.createdDateTime).getTime() : NaN;
+      if (lastMs === null && Number.isFinite(createdMs) && (now_ms - createdMs) / MS_DAY < NEW_ACCOUNT_DAYS) continue;
+      const row = { name: u.displayName, upn: u.userPrincipalName, lastSignIn, daysSince: isFinite(daysSince) ? Math.round(daysSince) : null };
+      const raw = { name: u.displayName, upn: u.userPrincipalName, interactive: sia.lastSignInDateTime || null, nonInteractive: sia.lastNonInteractiveSignInDateTime || null, successful: sia.lastSuccessfulSignInDateTime || null, created: u.createdDateTime || null };
       if (isGuest) {
-        notSignedIn90Guest.push({ name: u.displayName, upn: u.userPrincipalName, lastSignIn, daysSince: isFinite(daysSince) ? Math.round(daysSince) : null });
+        notSignedIn90Guest.push(row);
+        inactiveSignInDiag.push({ kind: "Guest", ...raw });
       } else {
         // Only flag users with a primary user licence (Business Basic/Standard/Premium, E1/E3/E5, F3)
         const hasPrimary = (u.assignedLicenses || []).some(lic => PRIMARY_SKUS.has(skuIdToPartNum[lic.skuId] || ""));
         if (hasPrimary) {
-          notSignedIn90Licensed.push({ name: u.displayName, upn: u.userPrincipalName, lastSignIn, daysSince: isFinite(daysSince) ? Math.round(daysSince) : null });
+          notSignedIn90Licensed.push(row);
+          inactiveSignInDiag.push({ kind: "Licensed", ...raw });
         }
       }
     }
@@ -1092,6 +1105,7 @@ exports.handler = async (event) => {
         notSignedIn90LicensedList: notSignedIn90Licensed.slice(0, 50),
         notSignedIn90Guest: notSignedIn90Guest.length,
         notSignedIn90GuestList: notSignedIn90Guest.slice(0, 50),
+        inactiveSignInDiag: inactiveSignInDiag.slice(0, 100), // Diagnostics panel only: the raw timestamps behind each listed user
         licenceSummary,
         licenceRenewals,
         licenceRenewalsError,
