@@ -404,7 +404,9 @@ exports.handler = async (event) => {
     {
       const nxt = renew.length ? [...renew].filter(r => r.renewalDate).sort((a, b) => String(a.renewalDate).localeCompare(String(b.renewalDate)))[0] : null;
       const tiles = [
-        { label: "Devices compliant", val: evaluated > 0 ? `${pctComp}%` : "N/A", tone: evaluated > 0 ? (pctComp >= 80 ? "good" : pctComp >= 60 ? "warn" : "bad") : "neu", sub: evaluated > 0 ? `${comp.compliant || 0} of ${evaluated} evaluated devices` : "No evaluated devices" },
+        d.assurance && d.assurance.noPolicies
+          ? { label: "Compliant (own policies)", val: "No policy", tone: "warn", sub: "No compliance policy is set" }
+          : { label: "Compliant (own policies)", val: evaluated > 0 ? `${pctComp}%` : "N/A", tone: evaluated > 0 ? (pctComp >= 80 ? "good" : pctComp >= 60 ? "warn" : "bad") : "neu", sub: evaluated > 0 ? `${comp.compliant || 0} of ${evaluated} evaluated devices` : "No evaluated devices" },
         { label: "Secure Score", val: d.score ? `${d.score.pct}%` : "N/A", tone: d.score ? scoreTone(d.score.pct) : "neu", sub: d.score ? `${d.score.cur} of ${d.score.max} points` : "Unavailable" },
         d.riskyError
           ? { label: "Risky users", val: "N/A", tone: "neu", sub: "Not available (needs Entra ID P2)" }
@@ -453,7 +455,7 @@ exports.handler = async (event) => {
       const LW = Math.floor(PW * 0.40), RW = PW - LW - GAP;
       const legendLine = (color, text) => para([run("■ ", { size: 18, color }), run(text, { size: 18, color: C.GRAY })], { after: 30 });
       const left = [
-        cardLabel("Compliance"),
+        cardLabel("Compliance (your own policies)"),
         para([run(evaluated > 0 ? `${pctComp}%` : "N/A", { size: 80, bold: true, color: evaluated > 0 ? KPI_VALUE[pctComp >= 80 ? "good" : pctComp >= 60 ? "warn" : "bad"] : C.DARK })], { keepNext: true }),
         para([run("compliant", { size: 17, bold: true, color: C.GRAY })], { after: 80, keepNext: true }),
         ...(evaluated > 0 ? [gauge(pctComp, KPI_ACCENT[pctComp >= 80 ? "good" : pctComp >= 60 ? "warn" : "bad"], LW - 2 * 180), gap(120)] : []),
@@ -467,7 +469,7 @@ exports.handler = async (event) => {
       const encItems = [
         k(enc.encrypted, "Encrypted", "good"),
         k(enc.notEncrypted, "Not encrypted", enc.notEncrypted > 0 ? "bad" : "good"),
-        ...(av ? [k(av.active || 0, "AV active", "good"), k(avBad, "AV inactive / out of date", avBad > 0 ? "bad" : "good")] : []),
+        ...(av ? [k(av.active || 0, "AV active", "good"), k(avBad, "Defender inactive / out of date", avBad > 0 ? "bad" : "good")] : []),
       ];
       const right = [cardLabel("Encryption & antivirus"), kpiGrid(encItems, 2, RW - 2 * 180 - 20), tinyPara()];
       children.push(mkTable([LW, GAP, RW], [new TableRow({ cantSplit: true, children: [
@@ -496,6 +498,26 @@ exports.handler = async (event) => {
       }
     }
 
+    // What the device figures cover, compliance policies, Conditional Access, Integricity baseline (text from the server: d.assuranceText)
+    if (d.assuranceText) {
+      const at = d.assuranceText;
+      children.push(callout(at.scope, "info", "What this report covers.")); children.push(gap(100));
+      if (at.signIns) { children.push(callout(at.signIns.text, at.signIns.tone)); children.push(gap(100)); }
+      children.push(callout(at.complianceLead, "info", "Compliance against your own policies.")); children.push(gap(100));
+      if (at.noPolicies) { children.push(callout(at.noPolicies, "bad")); children.push(gap(100)); }
+      if (at.policiesTable) {
+        children.push(subLabel("Compliance policies set in your tenant"));
+        children.push(dataTable(at.policiesTable.headers, at.policiesTable.rows.map(r => [{ t: r[0], b: true }, r[1], { t: r[2], size: 16 }, r[3]]), colsFrom([0.24, 0.14, 0.48, 0.14])));
+        children.push(gap(100));
+      }
+      if (at.ca) { children.push(callout(at.ca.text, at.ca.tone)); children.push(gap(100)); }
+      if (at.baseline) {
+        children.push(callout(at.baseline.headline, at.baseline.tone, "Integricity baseline."));
+        children.push(gap(100));
+        children.push(dataTable(at.baseline.headers, at.baseline.rows.map(r => [r[0], { runs: [tag(r[1], r[2])] }]), colsFrom([0.78, 0.22])));
+        children.push(gap(100));
+      }
+    }
     if ((d.comp?.noncompliant || 0) > 0) {
       const n = d.comp.noncompliant;
       children.push(callout(`${n} device${n > 1 ? "s do" : " does"} not meet the policies of your organisation.`, "bad")); children.push(gap(100));

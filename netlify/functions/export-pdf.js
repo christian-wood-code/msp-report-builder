@@ -424,7 +424,9 @@ function buildPdfDoc({ client, from, to, preparer, today, iData: d, manual = {},
     const ren = u0.licenceRenewals || [];
     const next = ren.length ? ren.slice().sort((a, b) => String(a.renewalDate).localeCompare(String(b.renewalDate)))[0] : null;
     const tiles = [
-      { l: 'Devices compliant', v: pctComp === null ? 'N/A' : `${pctComp}%`, t: pctComp === null ? 'neu' : pctComp >= 80 ? 'good' : pctComp >= 60 ? 'warn' : 'bad', s: `${comp.compliant ?? 0} of ${evaluated} evaluated devices` },
+      d.assurance && d.assurance.noPolicies
+        ? { l: 'Compliant (own policies)', v: 'No policy', t: 'warn', s: 'No compliance policy is set' }
+        : { l: 'Compliant (own policies)', v: pctComp === null ? 'N/A' : `${pctComp}%`, t: pctComp === null ? 'neu' : pctComp >= 80 ? 'good' : pctComp >= 60 ? 'warn' : 'bad', s: `${comp.compliant ?? 0} of ${evaluated} evaluated devices` },
       { l: 'Secure Score', v: sc ? `${sc.pct}%` : 'N/A', t: scTone, s: sc ? `${sc.cur} of ${sc.max} points` : 'Not available' },
       d.riskyError
         ? { l: 'Risky users', v: 'N/A', t: 'neu', s: 'Not available (needs Entra ID P2)' }
@@ -475,7 +477,7 @@ function buildPdfDoc({ client, from, to, preparer, today, iData: d, manual = {},
     const colW = (CW - 14) / 2, hCard = 158;
     ensure(hCard + 14);
     box(M, y, colW, hCard); box(M + colW + 14, y, colW, hCard);
-    spaced('COMPLIANCE', M + 14, y + 20, 7.5, C.muted, 0.7);
+    spaced('COMPLIANCE (YOUR OWN POLICIES)', M + 14, y + 20, 7.5, C.muted, 0.7);
     const evaluated = (comp.compliant ?? 0) + (comp.noncompliant ?? 0);
     const pctComp = evaluated > 0 ? Math.round((comp.compliant ?? 0) / evaluated * 100) : 0;
     const R = 38;
@@ -507,7 +509,7 @@ function buildPdfDoc({ client, from, to, preparer, today, iData: d, manual = {},
       if (av) {
         const avBad = (av.outOfDate ?? 0) + (av.notActive ?? 0);
         mini.push(k(av.active ?? 0, 'AV active', 'good'));
-        mini.push(k(avBad, 'AV inactive / out of date', avBad ? 'bad' : 'good'));
+        mini.push(k(avBad, 'Defender inactive / out of date', avBad ? 'bad' : 'good'));
       }
       F('normal', 8, C.muted);
       mini.forEach((it, i) => {
@@ -543,6 +545,24 @@ function buildPdfDoc({ client, from, to, preparer, today, iData: d, manual = {},
       }
     }
 
+    // What the device figures cover, compliance policies, Conditional Access, Integricity baseline (text from the server: d.assuranceText)
+    if (d.assuranceText) {
+      const at = d.assuranceText;
+      callout('What this report covers.', at.scope, 'info');
+      if (at.signIns) callout(at.signIns.text, '', at.signIns.tone);
+      callout('Compliance against your own policies.', at.complianceLead, 'info');
+      if (at.noPolicies) callout(at.noPolicies, '', 'bad');
+      if (at.policiesTable) {
+        dataTable([{ h: 'Compliance policy', w: 24, k: 'b' }, { h: 'Platform', w: 14 }, { h: 'What it requires', w: 48 }, { h: 'Assigned', w: 14 }],
+          at.policiesTable.rows, 'Compliance policies set in your tenant');
+      }
+      if (at.ca) callout(at.ca.text, '', at.ca.tone);
+      if (at.baseline) {
+        callout('Integricity baseline.', at.baseline.headline, at.baseline.tone);
+        dataTable([{ h: 'Baseline control', w: 80, k: 'b' }, { h: 'Result', w: 20, k: 'pill' }],
+          at.baseline.rows.map(r => [r[0], [r[1], r[2]]]), 'Integricity baseline: device controls');
+      }
+    }
     if ((d.comp?.noncompliant ?? 0) > 0) {
       const n = d.comp.noncompliant;
       callout(`${n} device${n > 1 ? 's do' : ' does'} not meet the policies of your organisation.`, '', 'bad');

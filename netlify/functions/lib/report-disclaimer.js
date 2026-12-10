@@ -10,7 +10,7 @@ function disclaimerText(metricsRetained) {
   return [
     'This report is for information, to help your own evaluation. It is not a full security audit, a compliance certification or a guarantee of the security of your organisation. Integricity Technology Limited ("Integricity") accepts no liability for decisions you make based on this report.',
     'This report is an automated summary of the live data that Microsoft Intune provided through the Microsoft Graph API at the time the report was generated. The reporting tool does not keep any of this data afterwards.',
-    'Integricity will securely destroy this document within 30 days. For a full assessment and a remediation plan, contact us to discuss an engagement.',
+    'Integricity will securely destroy its copy of this report within 30 days. This does not affect the copy you hold. If you do not want to keep it, delete your copy and any copies you shared. For a full assessment and a remediation plan, contact us to discuss an engagement.',
   ].join('\n\n');
 }
 

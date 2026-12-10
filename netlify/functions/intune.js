@@ -3,6 +3,8 @@ const { requireAppAccess } = require("./lib/require-app-access");
 
 const { sortLicences } = require("./lib/licence-prices");
 const { classifySiteTemplate } = require("./lib/site-templates");
+const { buildAssurance, summariseDeviceSignIns } = require("./lib/device-assurance");
+const { assuranceBlocks } = require("./lib/report-assurance-text");
 
 const CORS = {
   "Access-Control-Allow-Origin": 'https://integricitymsp.netlify.app',
@@ -507,6 +509,9 @@ exports.handler = async (event) => {
     const emptyCSV = { rows: [], error: "timeout" };
 
     const devP = withTimeout(graphAll(token, "/deviceManagement/managedDevices?$top=200&$expand=windowsProtectionState", true), SLOW, emptyAll);
+    // Same compliance policy list with assignments, to show whether each policy is assigned. A separate call, so a
+    // failure here cannot hide the policies themselves.
+    const compAssignP = withTimeout(graphAll(token, "/deviceManagement/deviceCompliancePolicies?$top=200&$expand=assignments"), FAST, emptyAll);
     const ncDeadline = Date.now() + FAST - 500;
     const [
       devR, ncR, scoreR, riskyR, caR, secDefaultsR, authMethodsR, compPoliciesR, appProtR,
@@ -537,6 +542,27 @@ exports.handler = async (event) => {
     // Combine the slices. Events from every slice are used, but only slices that finished count
     // as "checked" days, so a partial result is reported as partial.
     const siRes = await siPromise;
+    // Devices that signed in to Microsoft 365 in the last 7 days of the period, and whether Intune manages them.
+    // Best effort with a 5 second budget; a failure only removes this one figure from the report.
+    let devSignIn = null;
+    if (!signInSkipped) {
+      try {
+        const dsEnd = Math.min(periodEndMs, now_ms), dsStart = dsEnd - 7 * MS_DAY;
+        const dsDeadline = Date.now() + 5000;
+        const rows = []; let dsErr = null, capped = false;
+        let url = `https://graph.microsoft.com/v1.0/auditLogs/signIns?$top=1000&$select=userPrincipalName,deviceDetail,status&$filter=${encodeURIComponent(`createdDateTime ge ${isoZ(dsStart)} and createdDateTime lt ${isoZ(dsEnd)}`)}`;
+        for (let page = 0; url; page++) {
+          const left = dsDeadline - Date.now();
+          if (left < 500) { dsErr = "timeout"; break; }
+          if (page >= 5) { capped = true; break; }
+          const r = await withTimeout((async () => { const rr = await fetch(url, { headers: siHdr }); return { j: await rr.json().catch(() => ({})) }; })(), left, { j: { error: { message: "timeout" } } });
+          if (r.j.error) { dsErr = r.j.error.message === "timeout" ? "timeout" : r.j.error.message; break; }
+          for (const x of r.j.value || []) if (x.status && x.status.errorCode === 0) rows.push(x);
+          url = r.j["@odata.nextLink"] || null;
+        }
+        devSignIn = dsErr && !rows.length ? { error: dsErr } : { ...summariseDeviceSignIns(rows), days: 7, to: new Date(dsEnd).toISOString(), partial: !!(dsErr || capped), error: null };
+      } catch (e) { devSignIn = { error: e.message }; }
+    }
     const periodDays = Math.max(1, Math.round((periodEndMs - periodStartMs) / MS_DAY));
     const okSlices = siRes.filter(x => x.complete);
     const signInWindow = okSlices.length
@@ -619,30 +645,22 @@ exports.handler = async (event) => {
         win10List.push({ name: d.deviceName || "Unknown", user: d.userPrincipalName || d.emailAddress || "Unknown", version: ver, label: winVersionLabel(ver).split(" \u2014 ")[0], lastSync: d.lastSyncDateTime || null });
       }
 
-      // Antivirus state (Windows only — from windowsProtectionState expand)
+      // Antivirus state (Windows only, from the windowsProtectionState expand).
+      // Microsoft's fields are malwareProtectionEnabled, realTimeProtectionEnabled and signatureUpdateOverdue. They
+      // describe Microsoft Defender. When another antivirus product (for example Norton or ESET) is the main one,
+      // Defender can run in passive mode and report "off" although the device is protected. So "not active" here
+      // means "Defender is not active", not "the device has no antivirus".
       if (os.includes("windows")) {
         const avState = d.windowsProtectionState || null;
         if (avState) {
-          // A device is considered protected if EITHER:
-          //   1. antivirusEnabled === true (Defender is primary AV), OR
-          //   2. realTimeProtectionEnabled === true (Defender RTP is on — even if another AV is primary)
-          // antivirusEnabled=false with realTimeProtectionEnabled=true typically means
-          // a third-party AV (Sophos, CrowdStrike, etc.) is registered as primary — machine IS protected.
-          const avEnabled    = avState.antivirusEnabled === true;
-          const rtpEnabled   = avState.realTimeProtectionEnabled === true;
-          const isProtected  = avEnabled || rtpEnabled;
-
-          const avSigDate  = avState.antivirusSignatureUpdateDateTime || null;
-          const sigAgeDays = avSigDate ? (now_ms - new Date(avSigDate).getTime()) / MS_DAY : null;
-          const avStale    = sigAgeDays !== null && sigAgeDays > 30;
-
+          const isProtected = avState.malwareProtectionEnabled === true || avState.realTimeProtectionEnabled === true;
+          const avStale     = avState.signatureUpdateOverdue === true;
           if (!isProtected) {
-            // Neither Defender nor RTP active — genuinely not protected
             avNotActiveCount++;
             avNotActive.push({ name: d.deviceName, user: d.userPrincipalName || d.emailAddress || "Unknown" });
           } else if (avStale) {
             avOutOfDateCount++;
-            avOutOfDate.push({ name: d.deviceName, user: d.userPrincipalName || d.emailAddress || "Unknown", lastUpdated: avSigDate, ageDays: Math.round(sigAgeDays) });
+            avOutOfDate.push({ name: d.deviceName, user: d.userPrincipalName || d.emailAddress || "Unknown", signatureVersion: avState.signatureVersion || null, lastReported: avState.lastReportedDateTime || null });
           } else {
             avActiveCount++;
           }
@@ -684,6 +702,12 @@ exports.handler = async (event) => {
     // ── Compliance policies & app protection ──────────────────────────────────
     const compPolicies    = compPoliciesR.results;
     const appProtPolicies = appProtR.data?.value || [];
+    // Compliance policies the tenant has set, scored against the Integricity baseline (shown on one-off reports only)
+    const compAssignR = await compAssignP;
+    const assurance = buildAssurance({
+      policiesR: compPoliciesR, assignR: compAssignR, caPolicies, appProtCount: appProtPolicies.length, appProtKnown: !appProtR.error,
+      counts: { total: devR.results.length, windows: win10 + win11 + win24h2 + win25h2, ios: iosCount, android: androidCount },
+    });
     const countType = (arr, kw) => arr.filter(p => (p["@odata.type"] || "").toLowerCase().includes(kw)).length;
 
     // ── Users & sign-ins ──────────────────────────────────────────────────────
@@ -1039,8 +1063,8 @@ exports.handler = async (event) => {
     if (!legacyAuthPolicy) risk("high","Conditional Access","The tenant has no policy that blocks legacy authentication.","Create a CA policy that blocks legacy authentication. Enforce the policy.");
     else if (policyStatus(legacyAuthPolicy) === "report-only") risk("high","Conditional Access","The block of legacy authentication is in report-only mode. It is not enforced.","Switch the policy to enforced after you check the exceptions.");
     if (adminMfaPolicy && policyStatus(adminMfaPolicy) === "report-only") risk("high","Conditional Access","The phishing-resistant MFA policy for admins is in report-only mode.","Switch the policy to enforced when the admins are ready.");
-    if (avNotActiveCount > 0) risk("high","Intune / Antivirus",`${p(avNotActiveCount,"device has","devices have")} antivirus that is off or does not report.`,"Find the cause. Turn antivirus on again now.");
-    if (avOutOfDateCount > 0) risk("medium","Intune / Antivirus",`${p(avOutOfDateCount,"device has","devices have")} antivirus definitions that are more than 30 days old.`,"Start a definition update in Intune. Or find the cause of a connection problem.");
+    if (avNotActiveCount > 0) risk("medium","Intune / Antivirus",`Microsoft Defender is not active on ${p(avNotActiveCount,"device","devices")}. The device can use another antivirus product.`,"Check each device. Make sure that an antivirus product is active. If none is active, turn on Defender.");
+    if (avOutOfDateCount > 0) risk("medium","Intune / Antivirus",`Microsoft Defender definitions are out of date on ${p(avOutOfDateCount,"device","devices")}.`,"Start a definition update in Intune. Or find the cause of a connection problem.");
     if (encryption.notEncrypted > 0) risk("high","Intune / Device Security",`${p(encryption.notEncrypted,"device is","devices are")} not encrypted.`,"Turn on BitLocker with an Intune encryption policy.");
     if (comp.noncompliant > 0) risk("high","Intune / Compliance",`${p(comp.noncompliant,"device is","devices are")} non-compliant.`,"Check the non-compliant devices. Correct the problems.");
     if (secDefaultsR.data?.isEnabled === false && caEnabled < 3) risk("high","Entra ID","Security Defaults is off and the tenant has fewer than 3 enforced CA policies.","Make sure that the CA policies give the same protection as Security Defaults.");
@@ -1076,6 +1100,7 @@ exports.handler = async (event) => {
       total: devR.results.length,
       comp, staleCount, lowDisk, mobileCount, iosCount, androidCount, win10, win11, win24h2, win25h2, macOS, linux,
       encryption, notEncryptedList, notCompliantList, nonComplianceReasons: ncR.topSettings, nonComplianceDiag: ncR.diag, win10List, patchStatus, patchOver90: patchOver90Devices, // full list — no cap
+      assurance, deviceSignIns: devSignIn,
       av: { active: avActiveCount, notActive: avNotActiveCount, outOfDate: avOutOfDateCount, notActiveList: avNotActive.slice(0,50), outOfDateList: avOutOfDate.slice(0,50) },
       score: scoreRaw ? { pct: Math.round((scoreRaw.currentScore/scoreRaw.maxScore)*100), cur: Math.round(scoreRaw.currentScore), max: Math.round(scoreRaw.maxScore) } : null,
       risky: riskyR.results.length,
@@ -1150,6 +1175,8 @@ exports.handler = async (event) => {
     report.metricsRetained = false;
     // Authoritative one-off flag (the wizard's One-off report box). The cover disclaimer is shown only for one-off reports.
     report.oneOff = !shouldRetainMetrics;
+    // Wording for the coverage / compliance-policy / baseline blocks, written once so the page, PDF and Word show the same text
+    report.assuranceText = assuranceBlocks(report);
     try {
       const { snapshot, buildCommentary } = require("./lib/metrics-commentary");
       const { getLastMetrics, saveMetrics, deleteAllMetrics, prevPeriod } = require("./lib/report-archive");

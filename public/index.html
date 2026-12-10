@@ -1002,7 +1002,7 @@ function reportDisclaimer(retained) {
   return [
     'This report is for information, to help your own evaluation. It is not a full security audit, a compliance certification or a guarantee of the security of your organisation. Integricity Technology Limited ("Integricity") accepts no liability for decisions you make based on this report.',
     'This report is an automated summary of the live data that Microsoft Intune provided through the Microsoft Graph API at the time the report was generated. The reporting tool does not keep any of this data afterwards.',
-    'Integricity will securely destroy this document within 30 days. For a full assessment and a remediation plan, contact us to discuss an engagement.'
+    'Integricity will securely destroy its copy of this report within 30 days. This does not affect the copy you hold. If you do not want to keep it, delete your copy and any copies you shared. For a full assessment and a remediation plan, contact us to discuss an engagement.'
   ];
 }
 
@@ -1082,7 +1082,8 @@ function buildReport() {
   var sc = d.score;
   var nextRen = renewals.length ? shortDate(renewals[0].renewalDate) : 'none';
   html += '<div class="r2-strip">';
-  html += '<div class="r2-tile"><div class="r2-lbl">Devices compliant</div><div class="r2-val '+(pctComp>=80?'r2-good':pctComp>=60?'r2-warn':'r2-bad')+'">'+(evaluated>0?pctComp+'%':'N/A')+'</div><div class="r2-sub">'+num(comp.compliant)+' of '+num(evaluated)+' evaluated devices</div></div>';
+  var noPolicy = !!(d.assurance && d.assurance.noPolicies);
+  html += '<div class="r2-tile"><div class="r2-lbl">Compliant (own policies)</div><div class="r2-val '+(noPolicy?'r2-warn':pctComp>=80?'r2-good':pctComp>=60?'r2-warn':'r2-bad')+'">'+(noPolicy?'No policy':evaluated>0?pctComp+'%':'N/A')+'</div><div class="r2-sub">'+(noPolicy?'No compliance policy is set':num(comp.compliant)+' of '+num(evaluated)+' evaluated devices')+'</div></div>';
   if (sc) html += '<div class="r2-tile"><div class="r2-lbl">Secure Score</div><div class="r2-val '+(sc.pct>=70?'r2-good':sc.pct>=50?'r2-warn':'r2-bad')+'">'+sc.pct+'%</div><div class="r2-sub">'+num(sc.cur)+' of '+num(sc.max)+' points</div></div>';
   else html += '<div class="r2-tile"><div class="r2-lbl">Secure Score</div><div class="r2-val r2-neu">N/A</div><div class="r2-sub">Not available</div></div>';
   if (d.riskyError) html += '<div class="r2-tile"><div class="r2-lbl">Risky users</div><div class="r2-val r2-neu">N/A</div><div class="r2-sub">Not available (needs Entra ID P2)</div></div>';
@@ -1110,7 +1111,7 @@ function buildReport() {
   var cLeg = '<span style="--c:var(--r2-good)">'+num(comp.compliant)+' compliant</span><span style="--c:var(--r2-bad)">'+num(comp.noncompliant)+' non-compliant</span>';
   if ((comp.unknown||0) > 0) cLeg += '<span style="--c:var(--r2-neutral)">'+num(comp.unknown)+' not evaluated (not counted)</span>';
   cLeg += '<span style="--c:var(--r2-warn)">'+num(d.staleCount)+' not checked in for 90+ days</span>';
-  dev += '<div class="r2-grid r2-g2" style="margin-top:14px"><div class="r2-card"><h3 class="r2-h3" style="margin-top:0">Compliance</h3><div class="r2-row">'
+  dev += '<div class="r2-grid r2-g2" style="margin-top:14px"><div class="r2-card"><h3 class="r2-h3" style="margin-top:0">Compliance (your own policies)</h3><div class="r2-row">'
     + donut(pctComp, pctComp>=80?'var(--r2-good)':pctComp>=60?'var(--r2-warn)':'var(--r2-bad)', pctComp+'%', 'compliant')
     + '<div class="r2-legend r2-legend-col">'+cLeg+'</div></div>';
   if ((comp.unknown||0) > 0) dev += '<p class="r2-note">&ldquo;Not evaluated&rdquo; devices have not completed a compliance check-in, have no compliance policy assigned, or are newly enrolled.</p>';
@@ -1121,7 +1122,7 @@ function buildReport() {
     + kpi(num(enc.encrypted), 'Encrypted', 'good') + kpi(num(enc.notEncrypted), 'Not encrypted', enc.notEncrypted>0?'bad':'good');
   if (av) {
     var avBad = (av.notActive||0) + (av.outOfDate||0);
-    dev += kpi(num(av.active), 'AV active', 'good') + kpi(num(avBad), 'AV inactive / out of date', avBad>0?'bad':'good');
+    dev += kpi(num(av.active), 'AV active', 'good') + kpi(num(avBad), 'Defender inactive / out of date', avBad>0?'bad':'good');
   }
   dev += '</div></div></div>';
 
@@ -1138,6 +1139,20 @@ function buildReport() {
   if (osList.length > 0) {
     var osTot = osList.reduce(function(a,o){ return a + o.n; }, 0);
     dev += '<div class="r2-card" style="margin-top:14px"><h3 class="r2-h3" style="margin-top:0">Operating systems</h3>'+stackBar(osList, osTot)+legend(osList.map(function(o){ return {l:esc(o.label), n:o.n, c:o.c}; }))+'</div>';
+  }
+  // What the device figures cover, compliance policies, Conditional Access, Integricity baseline. The text comes from the server (d.assuranceText).
+  var at = d.assuranceText;
+  if (at) {
+    dev += callout('<b>What this report covers.</b> '+esc(at.scope), 'info');
+    if (at.signIns) dev += callout(esc(at.signIns.text), at.signIns.tone);
+    dev += callout('<b>Compliance against your own policies.</b> '+esc(at.complianceLead), 'info');
+    if (at.noPolicies) dev += callout(esc(at.noPolicies), 'bad');
+    if (at.policiesTable) dev += h3('Compliance policies set in your tenant') + table(at.policiesTable.headers, at.policiesTable.rows.map(function(r){ return ['<b>'+esc(r[0])+'</b>', esc(r[1]), esc(r[2]), esc(r[3])]; }));
+    if (at.ca) dev += callout(esc(at.ca.text), at.ca.tone);
+    if (at.baseline) {
+      dev += callout('<b>Integricity baseline.</b> '+esc(at.baseline.headline), at.baseline.tone);
+      dev += table(at.baseline.headers, at.baseline.rows.map(function(r){ return [esc(r[0]), pill(esc(r[1]), r[2])]; }));
+    }
   }
   if (d.win10 > 0) dev += callout('<b>'+d.win10+' device'+(d.win10>1?'s use':' uses')+' Windows 10.</b> Microsoft ended support in October 2025. Plan the upgrade to Windows 11.', 'warn');
   if ((d.win10List||[]).length > 0) {
@@ -1156,17 +1171,17 @@ function buildReport() {
     }));
   }
   if (av && av.notActive > 0) {
-    dev += callout('<b>'+av.notActive+' device'+(av.notActive>1?'s have':' has')+' antivirus and real-time protection both off.</b> The app detects no active AV protection. Find the cause. Turn antivirus on again now.', 'bad');
+    dev += callout('<b>Microsoft Defender is not active on '+av.notActive+' device'+(av.notActive>1?'s':'')+'.</b> The device can use another antivirus product. Check each device. Make sure that an antivirus product is active. If none is active, turn on Defender.', 'warn');
     if ((av.notActiveList||[]).length > 0) {
-      dev += h3('Devices with antivirus not active') + table(['Device','Primary user'], av.notActiveList.map(function(x){ return ['<b>'+esc(x.name)+'</b>', esc(x.user||'Unknown')]; }));
+      dev += h3('Devices with Microsoft Defender not active') + table(['Device','Primary user'], av.notActiveList.map(function(x){ return ['<b>'+esc(x.name)+'</b>', esc(x.user||'Unknown')]; }));
     }
   }
   if (av && av.outOfDate > 0) {
-    dev += callout('<b>'+av.outOfDate+' device'+(av.outOfDate>1?'s have':' has')+' antivirus definitions that are more than 30 days old.</b> Start a definition update in Intune.', 'warn');
+    dev += callout('<b>Microsoft Defender definitions are out of date on '+av.outOfDate+' device'+(av.outOfDate>1?'s':'')+'.</b> Start a definition update in Intune.', 'warn');
     if ((av.outOfDateList||[]).length > 0) {
-      dev += h3('Devices with outdated antivirus definitions') + table(['Device','Primary user','Last updated','Days old'], av.outOfDateList.map(function(x){
-        return ['<b>'+esc(x.name)+'</b>', esc(x.user||'Unknown'), x.lastUpdated ? shortDate(x.lastUpdated) : 'Unknown', pill(esc(x.ageDays)+'d','warn')];
-      }), [3]);
+      dev += h3('Devices with out-of-date Defender definitions') + table(['Device','Primary user','Definitions version','Last reported'], av.outOfDateList.map(function(x){
+        return ['<b>'+esc(x.name)+'</b>', esc(x.user||'Unknown'), esc(x.signatureVersion||'Unknown'), x.lastReported ? shortDate(x.lastReported) : 'Unknown'];
+      }));
     }
   }
   if (lowDisk.length > 0) {
