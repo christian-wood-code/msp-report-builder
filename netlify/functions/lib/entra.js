@@ -41,7 +41,9 @@ async function verifyEntraIdToken(token, { tenantId, clientId, allowedDomains, g
   const t = Math.floor(now / 1000);
   if (!c.exp || c.exp < t) throw new Error("Token expired");
   if (c.nbf && c.nbf > t + 60) throw new Error("Token not yet valid");
-  if (!c.iat || c.iat < t - 300) throw new Error("Token too old, sign in again"); // limits replay of a captured token
+  // Microsoft can return an ID token it issued earlier to a browser that already has a Microsoft session, so a
+  // genuine repeat sign-in can carry a token minutes old. ID tokens live 1 hour; exp above already stops anything older.
+  if (!c.iat || c.iat < t - 3660) throw new Error(`Token too old (${c.iat ? t - c.iat : "no iat"}s), sign in again`);
 
   const upn = String(c.preferred_username || "").toLowerCase();
   if (!upn || upn.includes("#ext#")) throw new Error("Guest accounts are not allowed");
